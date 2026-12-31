@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Stripe workflows</title>
+<style>
+:root{--navy:#1d4973;--blue:#3170da;--orange:#f04820;--green:#2e8540;--yellow:#f9d963;
+  --bg:#fff;--ink:#1f2328;--mute:#57606a;--line:#d0d7de;--card:#fff;--soft:#f3f6fb;--pick:#e8f0fc;--field:#fff;--fieldline:#8c959f;--greensoft:#e6f4ea;--redsoft:#fdecea}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--navy:#16395c;--blue:#5b93f0;--green:#56b36a;--bg:#0d1117;--ink:#e6edf3;--mute:#9da7b3;--line:#30363d;--card:#161b22;--soft:#161b22;--pick:#172a4a;--field:#0d1117;--fieldline:#57606a;--greensoft:#12301b;--redsoft:#3a1a16}}
+:root[data-theme=dark]{--navy:#16395c;--blue:#5b93f0;--green:#56b36a;--bg:#0d1117;--ink:#e6edf3;--mute:#9da7b3;--line:#30363d;--card:#161b22;--soft:#161b22;--pick:#172a4a;--field:#0d1117;--fieldline:#57606a;--greensoft:#12301b;--redsoft:#3a1a16}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;margin:0;padding:0 16px 10px;color:var(--ink);background:var(--bg);font-size:14px;line-height:1.4}
+.view{display:none}.view.on{display:block}
+.head{background:var(--navy);color:#fff;border-radius:0 0 12px 12px;padding:10px 16px;margin:0 -8px 12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px}
+.head .dot{width:10px;height:10px;border-radius:50%;background:var(--orange);flex:none}
+.head b{font-size:1.15em}
+.head .state{margin-left:auto;background:rgba(255,255,255,.14);border-radius:999px;padding:3px 12px;font-weight:700;font-variant-numeric:tabular-nums}
+.head .state.pop{animation:pop .4s}
+@keyframes pop{40%{transform:scale(1.12);background:var(--yellow);color:#1f2328}}
+.try{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 12px}
+.try>span{font-weight:700;color:var(--orange);display:inline-flex;align-items:center;gap:8px;margin-right:4px}
+.beacon{position:relative;width:12px;height:12px;border-radius:50%;background:var(--orange);flex:none;display:inline-block}
+.beacon::after{content:'';position:absolute;inset:0;border-radius:50%;border:2px solid var(--orange);animation:beacon 1.6s ease-out infinite}
+@keyframes beacon{from{transform:scale(1);opacity:.9}to{transform:scale(2.8);opacity:0}}
+body.tried .try .beacon::after{animation:none;opacity:0}
+button{font:inherit;border:1px solid var(--fieldline);background:var(--soft);color:var(--ink);border-radius:6px;padding:6px 12px;cursor:pointer;transition:transform .12s,background .12s,border-color .12s}
+button:hover:not(:disabled){border-color:var(--blue);transform:translateY(-1px)}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,[tabindex]:focus-visible,input:focus-visible{outline:3px solid var(--orange);outline-offset:2px}
+.pill{border-radius:999px;border:1px dashed var(--blue);background:var(--card);color:var(--blue);font-weight:600;padding:4px 12px}
+.pill[aria-pressed=true]{background:var(--blue);color:#fff;border-style:solid}
+.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:700}
+.ghost{border:0;background:none;color:var(--blue);text-decoration:underline;padding:4px 6px}
+.say{border-left:4px solid var(--blue);background:var(--soft);border-radius:0 8px 8px 0;padding:10px 14px;margin:12px 0 0;min-height:3.4em;font-size:1.05em}
+.say b{color:var(--blue)}
+.say.good{border-color:var(--green);background:var(--greensoft)}.say.good b{color:var(--green)}
+.say.bad{border-color:var(--orange);background:var(--redsoft)}.say.bad b{color:var(--orange)}
+
+/* payment flow */
+.track{position:relative;display:grid;gap:14px;padding-top:34px}
+.rail{position:absolute;top:16px;left:0;right:0;height:4px;background:var(--line);border-radius:2px}
+.rail i{position:absolute;left:0;top:0;height:100%;background:var(--blue);border-radius:2px;transition:width .6s cubic-bezier(.45,0,.2,1)}
+.coin{position:absolute;top:1px;left:0;transform:translateX(-50%);background:var(--orange);color:#fff;font-weight:800;border-radius:999px;padding:5px 12px;font-size:.92em;white-space:nowrap;transition:left .6s cubic-bezier(.45,0,.2,1),background .3s;box-shadow:0 2px 6px rgba(0,0,0,.25);z-index:2}
+.coin.good{background:var(--green)}.coin.lost{background:var(--mute)}
+.stn{border:2px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--card);cursor:pointer;text-align:left;transition:transform .15s,border-color .15s,box-shadow .15s;min-height:118px;display:flex;flex-direction:column;justify-content:flex-start;align-items:flex-start;width:100%}.stn .hd{display:flex;align-items:center}
+.stn .n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--line);color:var(--ink);font-weight:700;font-size:.85em;margin-right:6px;vertical-align:middle}
+.stn .who{font-weight:700;font-size:1.05em;vertical-align:middle}
+.stn .what{display:block;color:var(--mute);margin-top:6px;font-size:.95em}
+.stn.done{border-color:color-mix(in srgb,var(--blue) 45%,var(--line))}.stn.done .n{background:var(--blue);color:#fff}
+.stn.now{border-color:var(--blue);background:var(--pick);transform:translateY(-4px);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 25%,transparent)}
+.stn.now .n{background:var(--blue);color:#fff}.stn.now .what{color:var(--ink)}
+.stn.todo .what{visibility:hidden}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+.switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;margin-left:auto}
+.switch input{position:absolute;opacity:0}
+.switch i{width:38px;height:22px;border-radius:999px;background:var(--fieldline);position:relative;transition:background .2s}
+.switch i::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .2s}
+.switch input:checked+i{background:var(--green)}.switch input:checked+i::after{left:19px}
+.switch input:focus-visible+i{outline:3px solid var(--orange);outline-offset:2px}
+
+/* setup */
+.site{display:inline-flex;border:1px solid var(--fieldline);border-radius:999px;overflow:hidden;margin-left:auto}
+.site button{border:0;border-radius:0;background:transparent;color:#fff;padding:3px 14px;font-weight:600}
+.site button[aria-pressed=true]{background:#fff;color:var(--navy)}
+.prog{display:flex;align-items:center;gap:10px;margin:0 0 12px}
+.prog .bar{flex:1;height:10px;border-radius:999px;background:var(--line);overflow:hidden}
+.prog .bar i{display:block;height:100%;width:0;background:var(--green);border-radius:999px;transition:width .45s cubic-bezier(.3,1.4,.5,1)}
+.prog span{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tasks{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+@media(max-width:720px){.tasks{grid-template-columns:repeat(2,1fr)}}
+.task{border:2px solid var(--line);border-radius:12px;padding:12px;background:var(--card);display:flex;flex-direction:column;gap:8px;position:relative;transition:transform .15s,border-color .15s}
+.task.next{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 22%,transparent)}
+.task.done{border-color:var(--green);background:var(--greensoft)}
+.task h3{margin:0;font-size:1.02em;display:flex;gap:8px;align-items:center}
+.task h3 b{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--blue);color:#fff;flex:none;transition:background .2s,transform .3s}
+.task.done h3 b{background:var(--green);transform:rotate(360deg)}
+.task p{margin:0;color:var(--mute);flex:1}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chip{font-size:.78em;font-weight:700;border-radius:6px;padding:2px 8px;background:var(--pick);color:var(--blue)}
+.chip.s{background:color-mix(in srgb,#635bff 16%,transparent);color:color-mix(in srgb,#635bff 75%,var(--ink))}
+.task .acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.task .next-tag{position:absolute;top:-10px;right:10px;background:var(--orange);color:#fff;font-size:.72em;font-weight:800;border-radius:999px;padding:1px 9px;display:none}
+.task.next .next-tag{display:block}
+
+/* auth and capture */
+.stepper{list-style:none;display:flex;gap:6px;margin:0 0 10px;padding:0;counter-reset:st}
+.stepper li{counter-increment:st;flex:1;border-radius:999px;padding:4px 12px;background:var(--soft);border:1px solid var(--line);color:var(--mute);font-weight:700;font-size:.9em}
+.stepper li::before{content:counter(st) '. '}
+.stepper li.now{background:var(--blue);border-color:var(--blue);color:#fff}
+.stepper li.past{background:var(--pick);border-color:var(--pick);color:var(--blue)}
+.story{margin:0 0 10px;font-size:1.05em}
+.split{display:flex;height:44px;border-radius:10px;overflow:hidden;border:1px solid var(--line);background:var(--soft)}
+.split i{display:flex;align-items:center;justify-content:center;font-style:normal;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;transition:flex-basis .45s cubic-bezier(.3,1.2,.5,1);flex:0 0 0}
+.split .card{background:var(--mute)}
+.split .hold{background:repeating-linear-gradient(45deg,var(--orange),var(--orange) 8px,color-mix(in srgb,var(--orange) 72%,#fff) 8px,color-mix(in srgb,var(--orange) 72%,#fff) 16px);text-shadow:0 1px 2px rgba(0,0,0,.45)}
+.split .you{background:var(--green)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin:6px 0 12px;font-size:.88em;color:var(--mute)}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.legend span::before{content:'';width:12px;height:12px;border-radius:3px;background:var(--mute)}
+.legend .l-hold::before{background:var(--orange)}.legend .l-you::before{background:var(--green)}
+.opts{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+@media(max-width:560px){.opts{grid-template-columns:1fr}}
+.opt{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:4px;text-align:left;border:2px solid var(--line);border-radius:12px;background:var(--card);padding:10px 12px}
+.opt:hover:not(:disabled){border-color:var(--blue);transform:translateY(-3px)}
+.opt b{font-size:1.02em}.opt span{color:var(--mute);font-size:.92em}
+.opt[aria-pressed=true]{border-color:var(--blue);background:var(--pick);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 25%,transparent)}
+.q{font-weight:700;margin:0 0 8px}
+.part{margin-top:10px;border:1px dashed var(--blue);border-radius:10px;padding:10px 12px;display:grid;grid-template-columns:1fr auto;gap:6px 14px;align-items:center}
+.part label{font-weight:700}.part input[type=range]{width:100%;accent-color:var(--green)}
+.part p{grid-column:1/-1;margin:0;color:var(--mute);font-size:.92em}
+.center{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.note{font-size:.85em;color:var(--mute);margin:0}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<!-- ================= payment flow ================= -->
+<div class="view" id="v-payment">
+  <div class="head"><span class="dot"></span><b>Follow a $1,200 payment</b><span class="state" id="pState" aria-live="polite"></span></div>
+  <div class="try" aria-label="Situations to try"><span><i class="beacon"></i>Try it:</span>
+    <button class="pill" data-sc="ok">Payment succeeds</button>
+    <button class="pill" data-sc="declined">Card is declined</button>
+    <button class="pill" data-sc="refund">Refund in Stripe</button>
+    <label class="switch" id="whWrap" hidden><input type="checkbox" id="wh" checked><i></i><span>Webhooks configured</span></label>
+  </div>
+  <div class="track" id="track"><div class="rail"><i id="railFill"></i></div><div class="coin" id="coin">$1,200</div></div>
+  <div class="say" id="pSay" aria-live="polite"></div>
+  <div class="row">
+    <button class="primary" id="pPlay">Play</button>
+    <button id="pNext">Next step</button>
+    <button class="ghost" id="pReset">Start over</button>
+  </div>
+</div>
+
+<!-- ================= setup ================= -->
+<div class="view" id="v-setup">
+  <div class="head"><span class="dot"></span><b>Set up Stripe in four tasks</b></div>
+  <div class="try"><span><i class="beacon"></i>Try it:</span> mark each task as done to track your setup, or open the steps for a task.</div>
+  <div class="prog"><div class="bar"><i id="sBar"></i></div><span id="sCount"></span></div>
+  <div class="tasks" id="tasks"></div>
+  <div class="say" id="sSay" aria-live="polite"></div>
+</div>
+
+<!-- ================= auth and capture ================= -->
+<div class="view" id="v-auth">
+  <div class="head"><span class="dot"></span><b>Hold $1,200 now, collect later</b><span class="state" id="aState" aria-live="polite"></span></div>
+  <ol class="stepper" id="aSteps"><li>Authorize</li><li>Decide</li><li>Result</li></ol>
+  <p class="story" id="aStory"></p>
+  <div class="split" id="aSplit" aria-hidden="true"></div>
+  <div class="legend" id="aLegend"></div>
+  <div id="aBody"></div>
+</div>
+
+<script>
+(function(){
+var $=function(s,r){return (r||document).querySelector(s)},$$=function(s,r){return [].slice.call((r||document).querySelectorAll(s))};
+var view=((location.hash+location.search).match(/(payment|setup|auth)/)||[])[1]||'payment';
+($('#v-'+view)||$('#v-payment')).classList.add('on');
+addEventListener('message',function(e){var t=e.data&&(e.data.usageCalcTheme||e.data.docsTheme);if(t)document.documentElement.dataset.theme=t});
+function tried(){document.body.classList.add('tried')}
+function pop(el){el.classList.remove('pop');void el.offsetWidth;el.classList.add('pop')}
+
+/* ---------- payment flow ---------- */
+var SC={
+ ok:{start:'No invoice yet',steps:[
+  ['Customer','Enters card details at checkout.','No invoice yet'],
+  ['Chargebee','Creates a $1,200 invoice and sends the charge to Stripe.','Invoice created'],
+  ['Stripe','Charges the customer\'s card.','Invoice created'],
+  ['Chargebee','Receives the result from Stripe and marks the invoice as paid.','Invoice paid','good']]},
+ declined:{start:'No invoice yet',steps:[
+  ['Customer','Enters card details at checkout.','No invoice yet'],
+  ['Chargebee','Creates a $1,200 invoice and sends the charge to Stripe.','Invoice created'],
+  ['Stripe','Declines the charge.','Invoice created','bad'],
+  ['Chargebee','Records the failed payment. The invoice stays unpaid.','Invoice unpaid','bad']]},
+ refund:{start:'Invoice paid',steps:[
+  ['You','Refund the $1,200 payment in your Stripe account.','Invoice paid'],
+  ['Stripe','Returns the money to the card and sends a webhook to Chargebee.','Invoice paid'],
+  ['Chargebee','Receives the webhook and records the refund.','Refund recorded','good']],
+  nowh:['Chargebee','Receives nothing, because webhooks are not configured. Chargebee still shows the payment as collected.','Refund missing','bad']}
+};
+var sc='ok',pos=-1,timer=null,track=$('#track'),coin=$('#coin');
+function steps(){var s=SC[sc].steps.slice();if(sc==='refund'&&!$('#wh').checked)s[2]=SC.refund.nowh;return s}
+function build(){
+  $$('.stn',track).forEach(function(n){n.remove()});
+  var s=steps();track.style.gridTemplateColumns='repeat('+s.length+',1fr)';
+  s.forEach(function(st,i){var b=document.createElement('button');b.className='stn';b.innerHTML='<span class="hd"><span class="n">'+(i+1)+'</span><span class="who">'+st[0]+'</span></span><span class="what">'+st[1]+'</span>';b.onclick=function(){stop();go(i);tried()};track.appendChild(b)});
+  $('#whWrap').hidden=sc!=='refund';
+  $$('[data-sc]').forEach(function(b){b.setAttribute('aria-pressed',b.dataset.sc===sc)});
+}
+function go(i){
+  var s=steps(),els=$$('.stn',track);pos=i;
+  els.forEach(function(e,k){e.className='stn '+(i<0?'':k<i?'done':k===i?'now':'todo')});
+  var say=$('#pSay'),st=$('#pState'),tone=i>=0?s[i][3]:'';
+  if(i<0){coin.style.left='34px';$('#railFill').style.width='0%';say.className='say';say.innerHTML='Select <b>Play</b> to send the payment, or select a step.';st.textContent=SC[sc].start}
+  else{var r=els[i].getBoundingClientRect(),t=track.getBoundingClientRect(),c=(r.left+r.width/2-t.left)/t.width*100;
+    coin.style.left=c+'%';$('#railFill').style.width=c+'%';
+    say.className='say'+(tone?' '+tone:'');say.innerHTML='<b>Step '+(i+1)+', '+s[i][0]+':</b> '+s[i][1];
+    if(st.textContent!==s[i][2]){st.textContent=s[i][2];pop(st)}}
+  coin.className='coin'+(tone==='good'?' good':tone==='bad'&&i===s.length-1?' lost':'');
+  $('#pNext').disabled=i>=s.length-1;$('#pPlay').textContent=i>=s.length-1?'Play again':'Play';
+}
+function stop(){clearInterval(timer);timer=null}
+function play(){stop();if(pos>=steps().length-1)go(-1);timer=setInterval(function(){if(pos>=steps().length-1){stop();return}go(pos+1)},1400);setTimeout(function(){if(timer&&pos<0)go(0)},250)}
+$$('[data-sc]').forEach(function(b){b.onclick=function(){sc=b.dataset.sc;stop();build();go(-1);tried();play()}});
+$('#wh').onchange=function(){stop();build();go(-1);tried();play()};
+$('#pPlay').onclick=function(){tried();play()};
+$('#pNext').onclick=function(){stop();tried();go(pos+1)};
+$('#pReset').onclick=function(){stop();go(-1)};
+addEventListener('resize',function(){if(pos>=0)go(pos)});
+build();go(-1);
+
+/* ---------- setup ---------- */
+var T=[
+ ['Connect Stripe','Add Stripe as a gateway and sign in to your Stripe account.',['Chargebee','Stripe'],'connect-stripe-to-chargebee'],
+ ['Configure card settings','Choose prepaid cards, card retention, and 3D Secure.',['Chargebee'],'configure-card-settings'],
+ ['Configure webhooks','Copy the Notification URL and add it as a destination in Stripe.',['Chargebee','Stripe'],'configure-webhooks'],
+ ['Test the connection','Add a test card to a customer and confirm the result.',['Chargebee'],'test-the-connection']];
+var done=[0,0,0,0];
+function drawSetup(){
+  var d=done,n=d.reduce(function(a,b){return a+b},0),next=d.indexOf(0);
+  $('#tasks').innerHTML='';
+  T.forEach(function(t,i){var el=document.createElement('div');el.className='task'+(d[i]?' done':'')+(i===next?' next':'');
+    el.innerHTML='<span class="next-tag">Next</span><h3><b>'+(d[i]?'&#10003;':i+1)+'</b>'+t[0]+'</h3><p>'+t[1]+'</p><div class="chips">'+t[2].map(function(c){return '<span class="chip'+(c==='Stripe'?' s':'')+'">In '+c+'</span>'}).join('')+'</div><div class="acts"><button class="mark">'+(d[i]?'Undo':'Mark as done')+'</button><button class="ghost steps">Show steps</button></div>';
+    $('.mark',el).onclick=function(){d[i]=d[i]?0:1;tried();drawSetup()};
+    $('.steps',el).onclick=function(){try{parent.postMessage({docsGoto:t[3]},'*')}catch(e){}};
+    $('#tasks').appendChild(el)});
+  $('#sBar').style.width=n*25+'%';$('#sCount').textContent=n+' of 4 done';
+  var say=$('#sSay');say.className='say'+(n===4?' good':'');
+  say.innerHTML=n===4?'<b>All set:</b> Stripe is connected and tested. Repeat the four tasks on your live site before you collect real payments.':'<b>Next:</b> '+T[next][0].charAt(0).toLowerCase()+T[next][0].slice(1)+'. '+T[next][1];
+}
+drawSetup();
+
+/* ---------- auth and capture ---------- */
+var A={st:'idle',pick:'',amt:800};
+function money(n){return '$'+n.toLocaleString()}
+function split(card,hold,you){
+  $('#aSplit').innerHTML=[['card',card,'available on card'],['hold',hold,'on hold'],['you',you,'collected']].map(function(x){return '<i class="'+x[0]+'" style="flex-basis:'+x[1]/12+'%">'+(x[1]>=300?money(x[1])+' '+x[2]:x[1]?money(x[1]):'')+'</i>'}).join('');
+}
+function drawAuth(){
+  var s=A.st,body=$('#aBody'),story=$('#aStory'),st=$('#aState'),state,step=s==='idle'?0:s==='held'?1:2;
+  $$('#aSteps li').forEach(function(li,k){li.className=k<step?'past':k===step?'now':''});
+  $('#aLegend').innerHTML='<span>Available on the customer\'s card</span><span class="l-hold">On hold for you</span><span class="l-you">Collected by you</span>';
+  if(s==='idle'){state='No hold';split(1200,0,0);
+    story.innerHTML='A customer orders <b>$1,200</b> of goods, and you ship in a few days. Hold the amount on the card now, and collect it when you ship.';
+    body.innerHTML='<div class="center"><button class="primary" id="aAuth">Authorize $1,200</button><span class="note">Auth and capture works for one-time charges, through the API only.</span></div>';
+    $('#aAuth').onclick=function(){A.st='held';A.pick='';tried();drawAuth()}}
+  if(s==='held'){state='7 days to decide';split(0,1200,0);
+    story.innerHTML='The card is verified and <b>$1,200 is on hold</b>. The customer is not able to spend it, and you have not collected it yet. The hold covers only this amount, and the rest of the card balance is not affected. The hold lasts up to <b>7 days</b>.';
+    body.innerHTML='<p class="q">What happens to the hold? Select an option.</p><div class="opts">'+
+      '<button class="opt" data-o="full"><b>Capture</b><span>You collect the full $1,200. A capture is always the full authorized amount, in one capture.</span></button>'+
+      '<button class="opt" data-o="other"><b>Capture a different amount</b><span>The order changed, and you want to collect more than $1,200, or only part of it.</span></button>'+
+      '<button class="opt" data-o="void"><b>Void</b><span>You collect nothing. All $1,200 goes back to the card.</span></button>'+
+      '<button class="opt" data-o="wait"><b>Do nothing for 7 days</b><span>The hold expires. All $1,200 goes back to the card.</span></button></div>';
+    $$('.opt',body).forEach(function(b){b.onclick=function(){A.st=b.dataset.o;drawAuth()}})}
+  var R={full:['Captured','good',0,1200,'<b>Captured:</b> you collected the full $1,200. The hold is closed.'],
+    other:['Not supported','bad',0,0,'<b>Not supported:</b> a capture is the full authorized amount. You are not able to capture more than $1,200, capture part of it, or capture it in several parts. The $1,200 stays on hold. To collect a different amount, void this authorization and authorize the new amount.',1200],
+    void:['Voided','',1200,0,'<b>Voided:</b> the hold is released. You collected nothing, and all $1,200 is available on the customer\'s card again.'],
+    wait:['Expired','bad',1200,0,'<b>Expired:</b> 7 days passed with no capture, so the hold ended and all $1,200 went back to the customer\'s card. To collect, create a new authorization.']}[s];
+  if(R){state=R[0];split(R[2],R[5]||0,R[3]);story.innerHTML='Result of your choice:';
+    body.innerHTML='<div class="say'+(R[1]?' '+R[1]:'')+'" style="margin-top:0">'+R[4]+'</div><div class="row"><button class="primary" id="aBack">Try another option</button><button class="ghost" id="aReset">Start over</button></div>';
+    $('#aBack').onclick=function(){A.st='held';A.pick='';drawAuth()};$('#aReset').onclick=function(){A={st:'idle',pick:'',amt:800};drawAuth()}}
+  if(st.textContent!==state){st.textContent=state;pop(st)}
+}
+drawAuth();
+})();
+</script>
+</body>
+</html>

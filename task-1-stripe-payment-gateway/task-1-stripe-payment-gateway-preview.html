@@ -1,0 +1,1339 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc 3.10" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Stripe payment gateway (Task 1 preview)</title>
+  <style>
+    /* Default styles provided by pandoc.
+    ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+    */
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: 1.5em;}
+    div.column{flex: auto;}
+    @media screen {
+    div.columns{gap: min(4vw, 1.5em);}
+    div.column{overflow-x: auto;}
+    }
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    .display.math{display: block; text-align: center; margin: 0.5rem auto;}
+  </style>
+  <link rel="stylesheet" href="preview.css" />
+</head>
+<body>
+<h1 id="stripe-payment-gateway">Stripe payment gateway</h1>
+<p>Stripe is a payment gateway that you connect to Chargebee to collect
+recurring and one-time payments. Stripe processes each charge, and
+Chargebee manages the subscription, the invoice, and the <a
+href="https://www.chargebee.com/docs/payments/2.0/dunning/dunning">follow-up
+on failed payments</a>.</p>
+<p>For example, a customer's $1,200 annual plan renews on June 1.
+Chargebee creates the invoice, Stripe charges the card, and Chargebee
+marks the invoice as paid.</p>
+<p>To use Stripe, you <a href="#connect-stripe-to-chargebee">connect
+your Stripe account</a>, <a href="#choose-a-checkout-integration">choose
+a checkout integration</a>, and <a href="#configure-webhooks">configure
+webhooks</a>. Webhooks are the messages that Stripe sends to Chargebee
+about refunds, disputes, and card updates.</p>
+<h2 id="how-stripe-works-with-chargebee">How Stripe works with
+Chargebee</h2>
+<p>A payment that a customer makes goes through four steps:</p>
+<ol type="1">
+<li>The customer enters card details at checkout.</li>
+<li>Chargebee creates the invoice and sends the charge to Stripe.</li>
+<li>Stripe charges the card.</li>
+<li>Chargebee receives the result from Stripe and updates the
+invoice.</li>
+</ol>
+<p>Step 4 ends differently in each situation:</p>
+<table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>What happens</th>
+<th>Result in Chargebee</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Payment succeeds</td>
+<td>Stripe charges the card.</td>
+<td>Invoice is marked as paid.</td>
+</tr>
+<tr>
+<td>Card is declined</td>
+<td>Stripe declines the charge.</td>
+<td>Failed payment is recorded, and the invoice stays unpaid. See <a
+href="#troubleshooting">Card declined or processor declined</a>.</td>
+</tr>
+<tr>
+<td>Refund in Stripe, with webhooks configured</td>
+<td>You refund the payment in your Stripe account. Stripe returns the
+money to the card and sends a webhook.</td>
+<td>Refund is recorded.</td>
+</tr>
+<tr>
+<td>Refund in Stripe, without webhooks</td>
+<td>You refund the payment in your Stripe account. Stripe returns the
+money to the card, and no webhook reaches Chargebee.</td>
+<td>Refund is missing, and the payment still shows as collected. See <a
+href="#configure-webhooks">Configure webhooks</a>.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Try it:</strong> select a situation and follow the $1,200
+payment from the customer to Stripe and back. Select <strong>Refund in
+Stripe</strong> and turn off <strong>Webhooks configured</strong> to see
+what Chargebee misses without webhooks.</p>
+<iframe class="flow" src="stripe-workflows.html#payment" title="Payment flow, interactive" width="100%" height="380" scrolling="no" loading="lazy"></iframe>
+
+<!--
+Description of the diagram: A payment goes through four steps. 1. The customer enters card details at checkout. 2. Chargebee creates the invoice and routes the charge to Stripe. 3. Stripe processes the charge. 4. Chargebee receives webhooks from Stripe and updates the payment status, including refunds and disputes.
+-->
+
+<p>With one Stripe account, you can collect cards, bank debits, wallets,
+and local payment methods. See <a
+href="#supported-payment-methods">Supported payment methods</a>.</p>
+<h2 id="choose-a-checkout-integration">Choose a checkout
+integration</h2>
+<p>The checkout integration decides how customers enter card details for
+Stripe payments. Two terms help you compare the options:</p>
+<ul>
+<li>PCI compliance: the Payment Card Industry Data Security Standard
+(PCI DSS) is the set of security rules for a business that handles card
+numbers. The less card data reaches your servers, the less work it takes
+to comply. See <a
+href="https://www.chargebee.com/docs/billing/2.0/data-privacy-security/pci-recommendation-integration-types">PCI
+Recommendations and Integration Types</a>.</li>
+<li>3D Secure: a step in which the customer's bank confirms the
+customer's identity, for example with a one-time code, before it
+approves a payment. See <a
+href="#3d-secure-and-strong-customer-authentication">3D Secure and
+strong customer authentication</a>.</li>
+</ul>
+<p>Three of the four options replace the card number with a token, a
+stand-in value, before it reaches your servers. These three options keep
+the PCI compliance effort low and support 3D Secure:</p>
+<table>
+<thead>
+<tr>
+<th>Integration</th>
+<th>How it works</th>
+<th>Best for</th>
+<th>PCI compliance effort</th>
+<th>3D Secure</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a
+href="https://www.chargebee.com/docs/billing/2.0/hosted-capabilities/hosted-pages-features">Hosted
+pages</a></td>
+<td>Chargebee's hosted checkout and portal collect the card details and
+run 3D Secure when required.</td>
+<td>Lowest engineering effort</td>
+<td>Low</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td><a
+href="https://www.chargebee.com/checkout-portal-docs/">Chargebee.js</a></td>
+<td>You embed Chargebee.js, and it collects the card details and runs 3D
+Secure in your checkout.</td>
+<td>An embedded checkout</td>
+<td>Low</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>Stripe.js with the API</td>
+<td>You use <a href="https://docs.stripe.com/js">Stripe.js</a> to
+collect the card details and run 3D Secure, and then pass the token to
+the <a href="https://apidocs.chargebee.com/docs/api">Chargebee
+API</a>.</td>
+<td>A custom checkout</td>
+<td>Low</td>
+<td>Yes</td>
+</tr>
+<tr>
+<td>API with raw card details</td>
+<td>Your servers send the card details to the Chargebee API.</td>
+<td>Not recommended</td>
+<td>High</td>
+<td>Limited</td>
+</tr>
+</tbody>
+</table>
+<p>For the 3D Secure flow of each integration, see <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-3ds-implementation">Stripe
+3DS Implementation</a>.</p>
+<h2 id="what-you-need-before-you-start">What you need before you
+start</h2>
+<p>To connect Stripe and collect payments, you need:</p>
+<table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Details</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Stripe account</td>
+<td>A test or live account. Activate the account for live charges before
+you collect live payments.</td>
+</tr>
+<tr>
+<td>Plan</td>
+<td>Stripe is available on all Chargebee plans. On the Starter plan, you
+can connect one gateway for each payment method.</td>
+</tr>
+<tr>
+<td>Supported country</td>
+<td>Stripe account country: must be on the <a
+href="https://stripe.com/global">Stripe global availability</a>
+list.<ul><li>India and Indonesia: Stripe gives access by
+invitation.</li></ul>Customer location: customers worldwide can
+generally pay you.<ul><li>Limits: card network, currency, regulations,
+and card issuer can still limit a payment. See <a
+href="https://docs.stripe.com/payments/cards#supported-card-brands">Stripe's
+supported card brands</a>.</li><li>Russia: payments from Russian
+financial institutions or instruments might fail.</li></ul></td>
+</tr>
+<tr>
+<td>Supported currency</td>
+<td>More than 100 currencies are supported. Availability varies by
+Stripe account country and card network, so confirm each currency in
+both lists:<br /><a
+href="https://www.chargebee.com/docs/billing/2.0/site-configuration/supported-currencies">Chargebee
+supported currencies</a><br /><a
+href="https://docs.stripe.com/currencies">Stripe supported
+currencies</a></td>
+</tr>
+<tr>
+<td>Payment methods</td>
+<td>Enable each payment method in Chargebee and in your Stripe account.
+Availability depends on your Stripe account country.</td>
+</tr>
+<tr>
+<td>3D Secure</td>
+<td>Turn on <a
+href="#3d-secure-and-strong-customer-authentication">Enable 3D
+Secure</a> when you sell in markets that require strong customer
+authentication (SCA), and for all payments in Indian rupees (INR)
+through Stripe India.</td>
+</tr>
+<tr>
+<td>Stripe API version for webhooks</td>
+<td>Select version <a
+href="https://docs.stripe.com/changelog/clover#2026-01-28.clover"><code>2026-01-28.clover</code></a>
+when you create the webhook destination in Stripe. See <a
+href="#configure-webhooks">Configure webhooks</a>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="set-up-stripe">Set up Stripe</h2>
+<p>Set up and test Stripe on your Chargebee <a
+href="https://www.chargebee.com/docs/billing/2.0/getting-started/sites-intro">test
+site</a> first, and then repeat the setup on your live site. The setup
+has four tasks: connect Stripe, configure card settings, configure
+webhooks, and test the connection.</p>
+<p><strong>Try it:</strong> mark each task as done to track your setup.
+<strong>Show steps</strong> opens the steps for a task.</p>
+<iframe class="flow" src="stripe-workflows.html#setup" title="Setup workflow, interactive" width="100%" height="400" scrolling="no" loading="lazy"></iframe>
+
+<!--
+Description of the diagram: Setup workflow with four tasks in order. Task 1, Connect Stripe: add Stripe as a gateway and sign in to your Stripe account (starts in Chargebee, continues in Stripe). Task 2, Configure card settings: choose prepaid cards, card retention, and 3D Secure (in Chargebee). Task 3, Configure webhooks: copy the Notification URL and add it as a destination in Stripe (starts in Chargebee, continues in Stripe). Task 4, Test the connection: add a test card to a customer and compare the result (on the Chargebee test site). When the test passes, repeat the four tasks on your live site.
+-->
+
+<h3 id="connect-stripe-to-chargebee">Connect Stripe to Chargebee</h3>
+<p>You connect Stripe from the Chargebee site. You sign in to Stripe and
+approve the connection, so there are no Stripe API keys to copy or
+paste. Connect your test site and your live site separately. Payments
+from your test site appear only in your Stripe sandbox account.</p>
+<p>To connect Stripe to Chargebee:</p>
+<ol type="1">
+<li>Go to <strong>Settings</strong> &gt; <strong>Configure
+Chargebee</strong> &gt; <strong>Payment Gateways</strong>.</li>
+<li>Select <strong>Add Gateway</strong>, and then select
+<strong>Stripe</strong>.</li>
+<li>Select <strong>Connect to an existing account</strong>. If you do
+not have a Stripe account, select <strong>Create one</strong>.</li>
+<li>Sign in to Stripe and complete the steps that Stripe shows.</li>
+</ol>
+<img src="stripe-add-gateway.gif" alt="Recording of steps 1 and 2. The pointer opens Payment Gateways, selects Add Gateway, and the Stripe tile is highlighted in the list of gateways." width="760">
+
+<!--
+Description of the recording: The recording shows steps 1 and 2. On the Payment Gateways page, the pointer selects Add Gateway in the upper-right corner. The Add a gateway page opens with a list of gateways. The Stripe tile is highlighted in the list. Steps 3 and 4 are not in the recording. After you select Stripe, a dialog opens with a Connect to an existing account button and a Create one link, and the sign-in continues on the Stripe site.
+-->
+
+<p>After you sign in, Chargebee opens the Configure Stripe page, where
+you manage payment methods and webhooks. To move existing payment data
+to Stripe, submit the <strong>Migration Request Form</strong> from the
+same dialog. See <a
+href="https://www.chargebee.com/docs/billing/2.0/data-operations/migration">Migration</a>.</p>
+<h3 id="configure-card-settings">Configure card settings</h3>
+<p>Card settings apply to card payments through Stripe. Every other
+payment method has its own setup guide. See <a
+href="#supported-payment-methods">Supported payment methods</a>.</p>
+<p>To configure card settings:</p>
+<ol type="1">
+<li>Go to <strong>Settings</strong> &gt; <strong>Configure
+Chargebee</strong> &gt; <strong>Payment Gateways</strong> &gt;
+<strong>Stripe</strong>.</li>
+<li>Under <strong>Payment methods</strong>, select
+<strong>Manage</strong> next to <strong>Cards</strong>.</li>
+<li>Choose the card settings from the table that follows these
+steps.</li>
+<li>Select <strong>Save</strong>.</li>
+</ol>
+<img src="stripe-card-settings.gif" alt="Recording of steps 1 to 4. The pointer opens Stripe from the list of gateways, selects Manage next to Cards, turns on Enable 3D Secure, and moves to Save." width="760">
+
+<!--
+Description of the recording: The recording shows steps 1 to 4. On the Payment Gateways page, the pointer selects the Stripe gateway. The Configure Stripe page opens. Under Payment methods, the pointer selects Manage next to Cards. The Cards settings open with three toggles: Allow prepaid cards, Always retain card information in Stripe when customer updates it, and Enable 3D Secure. The pointer turns on Enable 3D Secure and moves to Save.
+-->
+
+<p>You can configure these card settings:</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Description</th>
+<th>Options</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Allow prepaid cards</strong></td>
+<td>Sets whether customers can pay with prepaid cards.</td>
+<td>Choose on or off.<br />On: customers can pay with prepaid
+cards.<br />Off: prepaid cards are not accepted.</td>
+</tr>
+<tr>
+<td><strong>Always retain card information in Stripe when customer
+updates it</strong></td>
+<td>Sets where updated cards are stored for existing customers when you
+use more than one gateway. See <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/what-does-the-retain-card-information-setting-do-in-chargebee">What
+does the retain card information setting do?</a></td>
+<td>Choose on or off.<br />On: cards stay in Stripe, even if <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/gateway_settings#smart-routing">Smart
+Routing</a> moves payments to another gateway.<br />Off: customers move
+to the new gateway gradually, as they update their cards.</td>
+</tr>
+<tr>
+<td><strong>Enable 3D Secure</strong></td>
+<td>Authenticates card payments with 3D Secure when it applies. See <a
+href="#3d-secure-and-strong-customer-authentication">3D Secure and
+strong customer authentication</a>.</td>
+<td>Choose on or off.<br />On: card payments are authenticated with 3D
+Secure when it applies.<br />Off: 3D Secure requests are not
+handled.</td>
+</tr>
+</tbody>
+</table>
+<p>If you collect direct debit payments, send the direct debit
+notification emails from one system only. To have Chargebee send them,
+turn off the notifications in Stripe and turn them on in Chargebee. When
+both are on, customers receive two emails.</p>
+<p>The Configure Stripe page also has a <strong>Radar Settings</strong>
+section, for fraud screening of Stripe payments with Stripe Radar. See
+<a
+href="https://www.chargebee.com/docs/payments/2.0/fraud-management/stripe-radar">Stripe
+Radar</a>.</p>
+<h3 id="configure-webhooks">Configure webhooks</h3>
+<p>Webhooks notify Chargebee of changes to Stripe transactions, so that
+payment information in Chargebee stays up to date. Refunds, <a
+href="https://www.chargebee.com/docs/payments/2.0/others/chargeback">disputes
+and chargebacks</a>, and the <a
+href="#automated-account-updater">automated account updater</a> depend
+on webhooks.</p>
+<blockquote>
+<p>⚠️ When you create the webhook destination in Stripe, select Stripe
+API version <a
+href="https://docs.stripe.com/changelog/clover#2026-01-28.clover"><code>2026-01-28.clover</code></a>
+under <strong>Versions</strong>, and not a later version. If that
+version is not listed, <a
+href="https://www.chargebee.com/docs/billing/2.0/kb/getting-started/how-to-contact-chargebees-support-team">contact
+Chargebee Support</a>.</p>
+</blockquote>
+<p>To configure webhooks:</p>
+<ol type="1">
+<li>In Chargebee, go to <strong>Settings</strong> &gt; <strong>Configure
+Chargebee</strong> &gt; <strong>Payment Gateways</strong> &gt;
+<strong>Stripe</strong>.</li>
+<li>Under <strong>Webhooks</strong>, select <strong>Copy</strong> next
+to <strong>Notification URL</strong>.</li>
+<li>Sign in to your <a
+href="https://dashboard.stripe.com/webhooks">Stripe account</a>.</li>
+<li>On the Home page, select the <strong>Open Workbench</strong>
+icon.</li>
+<li>On the <strong>Webhooks</strong> tab, select <strong>+ Add
+destination</strong>.</li>
+<li>In the Events form, select <strong>Your account</strong>, select
+every event in <a href="#webhook-events">Webhook events to select in
+step 6</a>, and then select <strong>Continue</strong>.</li>
+<li>Under <strong>Destination type</strong>, select <strong>Webhook
+endpoint</strong>.</li>
+<li>Enter a <strong>Destination name</strong> and a description. In
+<strong>Endpoint URL</strong>, paste the Notification URL that you
+copied in step 2.</li>
+<li>Select <strong>Create destination</strong>.</li>
+</ol>
+<img src="stripe-webhook-url.gif" alt="Recording of steps 1 and 2. The pointer opens Stripe from the list of gateways, moves down to the Webhooks section, and points to Copy next to Notification URL." width="760">
+
+<!--
+Description of the recording: The recording shows steps 1 and 2, which you do in Chargebee. The pointer goes to Settings, Configure Chargebee, Payment Gateways, and selects the Stripe gateway. On the Configure Stripe page, the pointer moves down to the Webhooks section, which has a Notification URL field with a Copy button. The URL in the recording is an example value. Steps 3 to 9 happen in the Stripe dashboard and are not in the recording.
+-->
+
+<details id="webhook-events">
+<summary>Webhook events to select in step 6</summary>
+
+<p>Chargebee needs these 21 events, grouped by area:</p>
+<table>
+<thead>
+<tr>
+<th>Area</th>
+<th>Events</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Charges</td>
+<td><code>charge.succeeded</code><br /><code>charge.failed</code><br /><code>charge.expired</code></td>
+</tr>
+<tr>
+<td>Refunds</td>
+<td><code>charge.refunded</code><br /><code>charge.refund.updated</code></td>
+</tr>
+<tr>
+<td>Disputes and reviews</td>
+<td><code>charge.dispute.funds_withdrawn</code><br /><code>charge.dispute.closed</code><br /><code>review.closed</code></td>
+</tr>
+<tr>
+<td>Payment intents and setup intents</td>
+<td><code>payment_intent.succeeded</code><br /><code>payment_intent.payment_failed</code><br /><code>setup_intent.succeeded</code><br /><code>setup_intent.setup_failed</code></td>
+</tr>
+<tr>
+<td>Cards and payment methods</td>
+<td><code>customer.card.updated</code><br /><code>customer.source.updated</code><br /><code>payment_method.updated</code><br /><code>payment_method.automatically_updated</code><br /><code>payment_method.card_automatically_updated</code></td>
+</tr>
+<tr>
+<td>Sources, mandates, and bank transfers</td>
+<td><code>source.chargeable</code><br /><code>source.transaction.created</code><br /><code>mandate.updated</code><br /><code>customer_cash_balance_transaction.created</code></td>
+</tr>
+</tbody>
+</table>
+</details>
+
+<p>For the meaning of each event, see <a
+href="https://docs.stripe.com/api/events/types">Stripe event types</a>.
+To send Chargebee events to your own systems, see <a
+href="https://www.chargebee.com/docs/billing/2.0/site-configuration/webhook_settings">Webhook
+Settings</a>.</p>
+<h3 id="test-the-connection">Test the connection</h3>
+<p>Test Stripe on your Chargebee test site by adding a test card to a
+customer. You choose Stripe as the gateway when you add the card, so the
+test does not depend on your Smart Routing rules.</p>
+<p>To test the connection:</p>
+<ol type="1">
+<li>On your test site, go to <strong>Customers</strong>, and open a
+customer.</li>
+<li>In the <strong>Payment Methods</strong> section, select <strong>Add
+Card</strong>.</li>
+<li>In <strong>Gateway Account</strong>, select your Stripe
+gateway.</li>
+<li>Select <strong>Test Cards</strong>, and select a card number from
+the list. The number fills the <strong>Number</strong> field.</li>
+<li>Enter any three digits in <strong>CVV</strong>, and choose a future
+date in <strong>Expiry Month</strong> and <strong>Expiry
+Year</strong>.</li>
+<li>Select <strong>Submit</strong>.</li>
+<li>Confirm that the result matches the one that the <strong>Test
+Cards</strong> list gives for the card.</li>
+<li>To test a charge, select <strong>Create New Subscription</strong> on
+the customer page, and create a subscription that uses the card.</li>
+</ol>
+<img src="stripe-test-card.gif" alt="Recording of steps 1 to 6. The pointer opens a customer from Customers, selects Add Card, selects the Stripe gateway in Gateway Account, opens Test Cards, and then points to CVV, Expiry Month, Expiry Year, and Submit." width="760">
+
+<!--
+Description of the recording: The recording shows steps 1 to 6. The pointer selects Customers in the left navigation and opens a customer. On the customer page, the pointer goes to the Payment Methods section and selects Add Card. The Add Credit Card form opens with the fields First Name, Last Name, Number, CVV, Expiry Month, Expiry Year, and Gateway Account. The pointer opens Gateway Account and selects the Stripe gateway, and then selects Test Cards next to the Number field. A list of test cards opens: Valid Account, Prepaid Card, Verification Error Card, and Transaction Error Card. The pointer then points to CVV, Expiry Month, Expiry Year, and Submit. The recording ends before the card is submitted, so steps 7 and 8 are not in the recording.
+-->
+
+<p>The <strong>Test Cards</strong> list has a card that succeeds, a
+prepaid card, a card that fails verification, and a card that fails on
+every charge. For more test cards, see <a
+href="https://docs.stripe.com/testing">Stripe testing</a>.</p>
+<p>For cards that customers add at checkout, <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/gateway_settings#smart-routing">Smart
+Routing</a> chooses the gateway by payment method and currency. To send
+those cards to Stripe, select <strong>Manage Rules</strong> under
+<strong>Smart Routing</strong> on the <strong>Payment Gateways</strong>
+page, and choose Stripe in <strong>Choose a payment gateway</strong>. A
+rule change applies only to payment methods that are added after the
+change.</p>
+<img src="smart-routing-manage-rules.png" alt="Payment Gateways page with Manage Rules highlighted under Smart Routing" width="760">
+
+<!--
+Description of the screenshot: The Payment Gateways page in Chargebee. On the right, the Smart Routing card has a Manage Rules button. Smart Routing selects the gateway by payment method and currency.
+-->
+
+<h2 id="hold-funds-with-auth-and-capture">Hold funds with auth and
+capture</h2>
+<p>Chargebee normally charges a card as soon as the invoice is created.
+With Stripe, auth and capture separates the two: it places a hold on a
+customer's card and collects the funds later. Use it when fulfillment is
+delayed, for example when you charge a customer only after you ship an
+order. Auth and capture is available for one-time charges, through the
+<a href="https://apidocs.chargebee.com/docs/api/transactions">Chargebee
+API</a> only, and a hold lasts up to 7 days.</p>
+<p><strong>Try it:</strong> authorize a $1,200 payment, and then select
+what happens to the hold to see where the money goes. One option shows
+what happens when you try to capture a different amount.</p>
+<iframe class="flow" src="stripe-workflows.html#auth" title="Auth and capture, interactive" width="100%" height="440" scrolling="no" loading="lazy"></iframe>
+
+<!--
+Description of the diagram: Step 1, authorize the payment: the card is verified and the amount is put on hold. Step 2, the hold is active for up to 7 days. The hold ends in one of three ways. Capture: you capture within 7 days, and the full authorized amount is collected. Void: you void the authorization, the hold is released, and no funds are collected. Expire: 7 days pass with no action, and the funds return to the card. Create a new authorization to collect. A fourth option, capture a different amount, shows that a capture of more than the authorized amount, or of part of it, is not supported, and that the amount stays on hold.
+-->
+
+<p>To hold and collect funds:</p>
+<ol type="1">
+<li><a
+href="https://apidocs.chargebee.com/docs/api/transactions/create-an-authorization-payment">Authorize</a>
+the payment for the amount that you plan to collect. Chargebee verifies
+the card and places a hold on that amount. The customer is not able to
+spend the amount on hold, and you have not collected it yet.</li>
+<li>Within 7 days, end the hold in one of two ways:
+<ul>
+<li>To collect the funds, <a
+href="https://apidocs.chargebee.com/docs/api/invoices/create-invoice-for-items-and-one-time-charges">capture</a>
+the payment. You create the invoice for the one-time charge and pass the
+ID of the authorization in <code>authorization_transaction_id</code>. A
+capture collects the full authorized amount, in one capture.</li>
+<li>To release the funds, <a
+href="https://apidocs.chargebee.com/docs/api/transactions/void-an-authorization-transaction">void</a>
+the authorization. The full amount is available on the card again.</li>
+</ul></li>
+</ol>
+<p>Auth and capture has five limits:</p>
+<ul>
+<li>Payment method: card payments only.</li>
+<li>Amount: a partial capture, or a capture of more than the authorized
+amount, is not supported. To collect a different amount, void the
+authorization and authorize the new amount.</li>
+<li>Number of captures: multiple captures are not supported. Each
+authorization has one capture.</li>
+<li>Expiry: an authorization expires after 7 days, and the funds return
+to the card. To collect after that, create a new authorization.</li>
+<li>Renewals: auth and capture does not apply to subscription
+renewals.</li>
+</ul>
+<h2 id="archive-or-remove-stripe">Archive or remove Stripe</h2>
+<p>To stop using Stripe, you can archive the gateway or remove it. The
+two actions affect customers differently:</p>
+<ul>
+<li>Archive: existing customers continue to pay through Stripe, and
+Stripe is not offered to new customers.</li>
+<li>Remove: Stripe is unavailable to all customers.</li>
+</ul>
+<p>To archive Stripe, go to <strong>Settings</strong> &gt;
+<strong>Configure Chargebee</strong> &gt; <strong>Payment
+Gateways</strong> &gt; <strong>Stripe</strong>, and select
+<strong>Archive</strong>.</p>
+<img src="gateway-archive.png" alt="Configure Stripe page with the Archive link highlighted below the gateway account ID" width="380">
+
+<!--
+Description of the screenshot: The left side of the Configure Stripe page, with the display name, the gateway account ID, a Reconnect link, and an Archive link, which is highlighted.
+-->
+
+<p>You can remove Stripe only after you migrate the cards and
+subscriptions that are linked to it and take it out of your Smart
+Routing rules. Until then, archive it. See the article on <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/why-cant-i-remove-my-existing-payment-gateway">removing
+an existing payment gateway</a></p>
+<p>After you remove Stripe, the Notification URL that you pasted in
+Stripe stops working. When you add Stripe again, Chargebee creates a new
+Notification URL, and you paste the new URL in Stripe.</p>
+<h2 id="supported-payment-methods">Supported payment methods</h2>
+<p>After you connect Stripe, enable each payment method in Chargebee and
+in your Stripe account. Availability depends on your Stripe account
+country. Expand a type to see its payment methods and the setup guide
+for each.</p>
+<details>
+<summary>Cards</summary>
+
+<p>Card payment methods:</p>
+<table>
+<thead>
+<tr>
+<th>Payment method</th>
+<th>Setup guide</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Cards</td>
+<td><a href="#configure-card-settings">Configure card settings</a></td>
+</tr>
+<tr>
+<td>South Korean cards</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-south-korean-cards">South
+Korean Cards via Stripe</a></td>
+</tr>
+<tr>
+<td>Cartes Bancaires</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/cartes-bancaires">Cartes
+Bancaires</a></td>
+</tr>
+</tbody>
+</table>
+</details>
+
+<details>
+<summary>Bank transfers and direct debit</summary>
+
+<p>Bank payment methods:</p>
+<table>
+<thead>
+<tr>
+<th>Payment method</th>
+<th>Setup guide</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ACH</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/ach-payments-stripe">ACH
+Payments via Stripe</a></td>
+</tr>
+<tr>
+<td>ACH Credit Transfer</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/ach-credit-transfer-via-stripe">ACH
+Credit Transfer via Stripe</a></td>
+</tr>
+<tr>
+<td>SEPA</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/sepa-stripe">SEPA
+Payments via Stripe</a></td>
+</tr>
+<tr>
+<td>BACS</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-bacs">BACS
+via Stripe</a></td>
+</tr>
+<tr>
+<td>BECS</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-becs">BECS
+via Stripe</a></td>
+</tr>
+<tr>
+<td>BECS NZ</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-becs-nz">BECS
+NZ via Stripe</a></td>
+</tr>
+<tr>
+<td>Automated Bank Transfer</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-automated-bank-transfer">Automated
+Bank Transfer via Stripe</a></td>
+</tr>
+<tr>
+<td>Pay by Bank</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-pay-by-bank">Pay
+by Bank via Stripe</a></td>
+</tr>
+<tr>
+<td>PayTo</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-pay-to">PayTo
+via Stripe</a></td>
+</tr>
+<tr>
+<td>UPI</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-upi">UPI
+via Stripe</a></td>
+</tr>
+</tbody>
+</table>
+</details>
+
+<details>
+<summary>Wallets</summary>
+
+<p>Wallet payment methods:</p>
+<table>
+<thead>
+<tr>
+<th>Payment method</th>
+<th>Setup guide</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Apple Pay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/apple-pay_via_stripe">Apple
+Pay via Stripe</a></td>
+</tr>
+<tr>
+<td>Google Pay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/gpay-stripe">Google
+Pay via Stripe</a></td>
+</tr>
+<tr>
+<td>Amazon Pay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-amazonpay">Amazon
+Pay via Stripe</a></td>
+</tr>
+<tr>
+<td>Cash App Pay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-cashapp-pay">Cash
+App Pay via Stripe</a></td>
+</tr>
+<tr>
+<td>Revolut Pay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-revolut-pay">Revolut
+Pay via Stripe</a></td>
+</tr>
+<tr>
+<td>Kakao Pay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-kakao-pay">Kakao
+Pay via Stripe</a></td>
+</tr>
+<tr>
+<td>Naver Pay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-naver-pay">Naver
+Pay via Stripe</a></td>
+</tr>
+<tr>
+<td>PayPay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-paypay">PayPay
+via Stripe</a></td>
+</tr>
+<tr>
+<td>Alipay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-alipay">Alipay
+via Stripe</a></td>
+</tr>
+<tr>
+<td>WeChat Pay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-wechat-pay">WeChat
+Pay via Stripe</a></td>
+</tr>
+<tr>
+<td>Bizum</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-bizum">Bizum
+via Stripe</a></td>
+</tr>
+</tbody>
+</table>
+</details>
+
+<details>
+<summary>Local and other payment methods</summary>
+
+<p>Local, voucher, buy now pay later, and stablecoin payment
+methods:</p>
+<table>
+<thead>
+<tr>
+<th>Payment method</th>
+<th>Setup guide</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Klarna</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-klarna">Klarna
+via Stripe</a></td>
+</tr>
+<tr>
+<td>iDEAL</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-ideal">iDEAL
+via Stripe</a></td>
+</tr>
+<tr>
+<td>Bancontact</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-bancontact">Bancontact
+via Stripe</a></td>
+</tr>
+<tr>
+<td>Boleto</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-boleto">Boleto
+via Stripe</a></td>
+</tr>
+<tr>
+<td>PromptPay</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-promptpay">PromptPay
+via Stripe</a></td>
+</tr>
+<tr>
+<td>PayNow</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-paynow">PayNow
+via Stripe</a></td>
+</tr>
+<tr>
+<td>Pix</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-pix">Pix
+via Stripe</a></td>
+</tr>
+<tr>
+<td>Stablecoin</td>
+<td><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-stablecoin">Stablecoin
+via Stripe</a></td>
+</tr>
+</tbody>
+</table>
+</details>
+
+<p>Sofort via Stripe is deprecated and is closed to new setups. If you
+already use Sofort, it continues to work. See <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-sofort">Sofort
+via Stripe</a>.</p>
+<h2 id="3d-secure-and-strong-customer-authentication">3D Secure and
+strong customer authentication</h2>
+<p>3D Secure (3DS) adds a card authentication step that meets strong
+customer authentication (SCA) rules, such as the rules under the second
+Payment Services Directive (PSD2) in Europe. Stripe can request 3D
+Secure authentication when SCA, the card issuer, or Stripe's fraud rules
+require it. Chargebee handles the request only when 3D Secure is turned
+on, so turn it on before you sell in an SCA market.</p>
+<p>To turn on 3D Secure, select <strong>Manage</strong> next to
+<strong>Cards</strong>, turn on <strong>Enable 3D Secure</strong>, and
+select <strong>Save</strong>. See <a
+href="#configure-card-settings">Configure card settings</a>.</p>
+<img src="gateway-enable-3d-secure.png" alt="Cards settings with the Enable 3D Secure toggle highlighted" width="760">
+
+<!--
+Description of the screenshot: The Cards settings for Stripe, with Enable 3D Secure highlighted. Its description says that card payments are authenticated with 3D Secure when applicable.
+-->
+
+<p>3D Secure works with hosted pages, Chargebee.js, and Stripe.js. See
+<a href="#choose-a-checkout-integration">Choose a checkout
+integration</a>. For setup, see <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-3ds-implementation">Stripe
+3DS Implementation</a> and <a
+href="https://www.chargebee.com/docs/payments/2.0/others/psd2-sca">PSD2
+and Strong Customer Authentication</a>.</p>
+<h2 id="automated-account-updater">Automated account updater</h2>
+<p>When a customer's card is replaced or renewed, Chargebee receives the
+updated card details through the card networks and Stripe. Customers do
+not have to update the card themselves, and fewer payments fail because
+of outdated card details.</p>
+<p>The automated account updater works only when these two <a
+href="#webhook-events">webhook events</a> are enabled:</p>
+<ul>
+<li><code>payment_method.automatically_updated</code></li>
+<li><code>payment_method.card_automatically_updated</code></li>
+</ul>
+<h2 id="stripe-india-requirements">Stripe India requirements</h2>
+<p>Chargebee supports card payments through Stripe India. Stripe India
+groups accounts by currency, INR and non-INR, and each group has its own
+requirements:</p>
+<table>
+<thead>
+<tr>
+<th>Stripe India account</th>
+<th>Requirement at checkout</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>INR</td>
+<td>3D Secure is mandatory. See <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-3ds-implementation">Stripe
+3DS Implementation</a>.</td>
+</tr>
+<tr>
+<td>Non-INR, services</td>
+<td>Billing address and card address are mandatory. Stripe receives the
+addresses when they change.</td>
+</tr>
+<tr>
+<td>Non-INR, physical goods</td>
+<td>Billing address, shipping address, and card address are mandatory.
+Stripe receives the billing address when it changes, and the shipping
+address with every transaction.</td>
+</tr>
+</tbody>
+</table>
+<p>To make the address fields mandatory:</p>
+<ol type="1">
+<li>Go to <strong>Settings</strong> &gt; <strong>Configure
+Chargebee</strong> &gt; <strong>Checkout and Self-Serve
+Portal</strong>.</li>
+<li>Select the <strong>Fields</strong> tab.</li>
+<li>Turn on the address fields under <strong>Billing</strong> and
+<strong>Shipping</strong>. Under <strong>Payments</strong>, turn on
+<strong>Address Fields</strong>.</li>
+<li>To help customers finish checkout faster, choose a source in
+<strong>In checkout, prefill address information from</strong>.</li>
+</ol>
+<img src="checkout-address-fields.gif" alt="Recording of steps 1 to 4. The pointer opens Checkout and Self-Serve Portal, selects the Fields tab, and points to Billing, Shipping, Payments, the Address Fields toggle, and the prefill address setting." width="760">
+
+<!--
+Description of the recording: The recording shows steps 1 to 4. The pointer goes to Settings, Configure Chargebee, and opens Checkout and Self-Serve Portal. The pointer selects the Fields tab. The list on the left has Billing, Shipping, and Payments sections, and the pointer points to each one. In the Payments section, the pointer points to the Address Fields toggle and to the setting named In checkout, prefill address information from. No setting is changed in the recording.
+-->
+
+<p>For more information, see <a
+href="https://www.chargebee.com/docs/billing/2.0/hosted-capabilities/configure-fullpage-fieldslabels">Checkout
+and Self-Serve Portal fields</a> and <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/stripe-india-for-inr-and-noninr-transactions">Stripe
+India for INR and non-INR transactions</a>.</p>
+<p>Chargebee shares the plan name with Stripe for every transaction, for
+auditing.</p>
+<p>A non-INR account for physical goods does not support these three
+cases:</p>
+<ul>
+<li>One-time charges for customers without a subscription. Such
+customers have no linked shipping address.</li>
+<li><a
+href="https://www.chargebee.com/docs/billing/2.0/invoices-credit-notes-and-quotes/consolidated-invoicing">Consolidated
+invoicing</a> with different shipping addresses.</li>
+<li>Pay now with a different shipping address.</li>
+</ul>
+<p>For the Reserve Bank of India (RBI) rules on recurring card payments,
+see <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-rbi-e-mandates">Stripe
+RBI e-Mandate Impacts</a>.</p>
+<h2 id="knowledge-base-articles">Knowledge base articles</h2>
+<p>Answers to questions that customers ask about the Stripe payment
+gateway, in three groups. Select a question to open the answer.</p>
+<h3 id="frequently-asked-questions">Frequently asked questions</h3>
+<p>Short answers to common questions.</p>
+<details>
+<summary>Do I have to configure the Chargebee webhook in Stripe?</summary>
+
+<p>Chargebee recommends it. Without webhooks, Chargebee does not receive
+refunds, disputes, or automatic card updates from Stripe. See <a
+href="#configure-webhooks">Configure webhooks</a>.</p>
+</details>
+
+<details>
+<summary>Does Chargebee manage disputes and chargebacks for Stripe payments?</summary>
+
+<p>Yes. Chargebee supports chargeback management for Stripe, based on
+the dispute webhooks that Stripe sends, so the webhooks must be
+configured. See <a
+href="https://www.chargebee.com/docs/payments/2.0/others/chargeback">Chargeback
+management</a> and <a href="#configure-webhooks">Configure
+webhooks</a>.</p>
+</details>
+
+<details>
+<summary>Should I set up Stripe on my test site first?</summary>
+
+<p>Yes. Complete the setup on your Chargebee test site with Stripe in
+test mode, test a payment, and then repeat the setup on your live site.
+See <a href="#test-the-connection">Test the connection</a>.</p>
+</details>
+
+<details>
+<summary>Do I need Stripe API keys to connect Stripe?</summary>
+
+<p>No. You connect by signing in to Stripe when you add the gateway. A
+custom checkout with Stripe.js does need API keys. See <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/which-api-keys-do-i-need-to-set-up-stripejs-where-can-i-find-them">Which
+API keys do I need to set up Stripe.js?</a></p>
+</details>
+
+<details>
+<summary>What happens to webhooks when I remove Stripe from Chargebee?</summary>
+
+<p>The Notification URL stops working. When you add Stripe again,
+Chargebee creates a new Notification URL, and you paste the new URL in
+Stripe. See <a href="#archive-or-remove-stripe">Archive or remove
+Stripe</a>.</p>
+</details>
+
+<details>
+<summary>Is auth and capture supported for renewals?</summary>
+
+<p>No. With Stripe, auth and capture is available for one-time charges,
+through the <a
+href="https://apidocs.chargebee.com/docs/api/transactions">Chargebee
+API</a> only, with a hold of up to 7 days. See <a
+href="#hold-funds-with-auth-and-capture">Hold funds with auth and
+capture</a>.</p>
+</details>
+
+<h3 id="how-to">How to</h3>
+<p>Steps for a task.</p>
+<details>
+<summary>How do I build a custom checkout with Stripe.js and still use Chargebee?</summary>
+
+<p>Use Stripe.js to collect the card details and run 3D Secure, and then
+pass the result to the Chargebee API. Card data stays off your servers,
+so the PCI compliance effort is low.</p>
+<p>To charge a new card at checkout:</p>
+<ol type="1">
+<li>Turn on <strong>Enable 3D Secure</strong> in the card settings. See
+<a href="#configure-card-settings">Configure card settings</a>.</li>
+<li>In your checkout, collect the card with <a
+href="https://docs.stripe.com/js">Stripe.js</a>, and complete the 3D
+Secure flow with the Stripe Payment Intents API.</li>
+<li>Pass the PaymentIntent ID to the Chargebee API in the
+<code>payment_intent</code> gateway token field, and then make the API
+call that you need.</li>
+</ol>
+<p>To save a new card without a charge, complete the 3D Secure flow with
+a Stripe SetupIntent in step 2, and pass the SetupIntent ID in the same
+field. You can charge the stored card later.</p>
+<p>See <a href="#choose-a-checkout-integration">Choose a checkout
+integration</a> and <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-3ds-implementation">Stripe
+3DS Implementation</a>.</p>
+</details>
+
+<details>
+<summary>How do I hold funds on a card until I ship an order?</summary>
+
+<p>Use auth and capture with Stripe through the <a
+href="https://apidocs.chargebee.com/docs/api/transactions">Chargebee
+API</a>. It works for one-time charges, and a hold lasts up to 7
+days.</p>
+<p>To hold funds until you ship:</p>
+<ol type="1">
+<li>When the customer places the order, <a
+href="https://apidocs.chargebee.com/docs/api/transactions/create-an-authorization-payment">authorize
+the payment</a> for the full order amount. Chargebee verifies the card
+and places a hold.</li>
+<li>When you ship the order, <a
+href="https://apidocs.chargebee.com/docs/api/invoices">capture</a> the
+funds. A capture collects the full authorized amount, in one
+capture.</li>
+<li>If the order is cancelled, <a
+href="https://apidocs.chargebee.com/docs/api/transactions/void-an-authorization-transaction">void
+the authorization</a>. The funds return to the card.</li>
+</ol>
+<p>If 7 days pass before you ship, the hold expires and the funds return
+to the card. Create a new authorization to collect. See <a
+href="#hold-funds-with-auth-and-capture">Hold funds with auth and
+capture</a>.</p>
+</details>
+
+<details>
+<summary>How do I reduce failed payments from outdated cards?</summary>
+
+<p>Turn on the automated account updater. Chargebee then receives new
+card details when a customer's card is replaced or renewed, and the
+customer does not have to update the card.</p>
+<p>To turn on the automated account updater:</p>
+<ol type="1">
+<li>In Chargebee, go to <strong>Settings</strong> &gt; <strong>Configure
+Chargebee</strong> &gt; <strong>Payment Gateways</strong> &gt;
+<strong>Stripe</strong>, and copy the <strong>Notification URL</strong>
+under <strong>Webhooks</strong>.</li>
+<li>In Stripe, open the webhook destination that uses this URL. If there
+is none, add one. See <a href="#configure-webhooks">Configure
+webhooks</a>.</li>
+<li>In the list of events, select
+<code>payment_method.automatically_updated</code> and
+<code>payment_method.card_automatically_updated</code>, along with the
+other <a href="#webhook-events">events that Chargebee needs</a>.</li>
+<li>Save the changes in Stripe.</li>
+</ol>
+<p>See <a href="#automated-account-updater">Automated account
+updater</a>.</p>
+</details>
+
+<details>
+<summary>How do I stop payments from prepaid cards?</summary>
+
+<p>Turn off prepaid cards in the card settings for Stripe.</p>
+<p>To stop payments from prepaid cards:</p>
+<ol type="1">
+<li>Go to <strong>Settings</strong> &gt; <strong>Configure
+Chargebee</strong> &gt; <strong>Payment Gateways</strong> &gt;
+<strong>Stripe</strong>.</li>
+<li>Under <strong>Payment methods</strong>, select
+<strong>Manage</strong> next to <strong>Cards</strong>.</li>
+<li>Turn off <strong>Allow prepaid cards</strong>.</li>
+<li>Select <strong>Save</strong>.</li>
+</ol>
+<p>Prepaid cards are no longer accepted through Stripe. See <a
+href="#configure-card-settings">Configure card settings</a>.</p>
+</details>
+
+<details>
+<summary>How do I move to a new Stripe account?</summary>
+
+<p>Connect the new Stripe account, and then have Stripe and Chargebee
+move the stored cards. New signups use the new account as soon as it is
+connected. Stored cards stay in the old account until Stripe migrates
+them.</p>
+<p>Before you start, note these points:</p>
+<ul>
+<li>Both Stripe accounts must be active.</li>
+<li>Payments are not collected during the move. You collect them after
+the move is complete.</li>
+<li>For more than 10 customer records, the Chargebee migration team does
+the mapping. For 10 or fewer, you update the records yourself in
+Chargebee, with <a
+href="https://www.chargebee.com/docs/billing/2.0/data-operations/bulk-operations">Bulk
+Operations</a>, or with the API.</li>
+</ul>
+<p>To move to a new Stripe account:</p>
+<ol type="1">
+<li>Turn off auto collection for all customers, so that no payment fails
+during the move.</li>
+<li>Go to <strong>Settings</strong> &gt; <strong>Configure
+Chargebee</strong> &gt; <strong>Payment Gateways</strong>, select
+<strong>Add Gateway</strong>, select <strong>Stripe</strong>, and sign
+in to the new Stripe account.</li>
+<li>On the <strong>Payment Gateways</strong> page, select <strong>Manage
+Rules</strong> under <strong>Smart Routing</strong>, and choose the new
+Stripe account in <strong>Choose a payment gateway</strong>.</li>
+<li>Run a test payment on the new account. See <a
+href="#test-the-connection">Test the connection</a>.</li>
+<li>Ask Stripe Support to migrate the card data from the old account to
+the new account, and to keep the original customer IDs. Stripe gives you
+a file that maps each old card ID to the new card ID.</li>
+<li>Go to <strong>Import &amp; Export Data</strong>, raise a migration
+request, and send the file from Stripe to the Chargebee migration
+team.</li>
+<li>After Chargebee updates the payment methods, turn on auto collection
+again.</li>
+</ol>
+<p>The mapping usually takes 5 to 8 business days after Chargebee
+receives the file. Ask Stripe for its timeline before you start. For the
+full process, see <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/im-moving-to-a-new-stripe-account-in-chargebee-what-are-the-steps-to-be-followed">I'm
+moving to a new Stripe account in Chargebee</a> and <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/how-to-move-to-a-new-stripe-account">How
+to move to a new Stripe account</a>.</p>
+</details>
+
+<h3 id="troubleshooting">Troubleshooting</h3>
+<p>Causes and fixes for a problem.</p>
+<details>
+<summary>Card declined or processor declined</summary>
+
+<p>The customer's bank declined the Stripe payment. The decline is
+usually temporary. Common causes:</p>
+<ul>
+<li>A high level of recent activity on the card</li>
+<li>A wrong card number or expiry date at checkout</li>
+<li>Insufficient funds, or a card that is over its limit</li>
+<li>The fraud filters of the bank</li>
+</ul>
+<p>To resolve a declined card:</p>
+<ol type="1">
+<li>Retry the card later.</li>
+<li>If the declines continue, collect more card details at checkout. Go
+to <strong>Settings</strong> &gt; <strong>Configure Chargebee</strong>
+&gt; <strong>Checkout and Self-Serve Portal</strong>, select the
+<strong>Fields</strong> tab, and turn on the fields under
+<strong>Payments</strong> that the linked article shows.</li>
+<li>In Stripe, find the payment and read its label. If Stripe marked the
+payment as fraudulent and you trust the customer, use the Mark as safe
+option in Stripe. See <a
+href="https://www.chargebee.com/docs/payments/2.0/fraud-management/stripe-radar">Stripe
+Radar</a>.</li>
+<li>If the payment has no label, ask the customer to contact the bank
+that issued the card.</li>
+</ol>
+<p>See <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/im-getting-card-declined-or-processor-declined-error-whats-going-on">Card
+declined troubleshooting</a>.</p>
+</details>
+
+<details>
+<summary>Expired Card</summary>
+
+<p>The card is past its expiry date, so the bank rejects the Stripe
+charge.</p>
+<p>To resolve an expired card:</p>
+<ol type="1">
+<li>Ask the customer to update the card in the <a
+href="https://www.chargebee.com/docs/billing/2.0/hosted-capabilities/self-serve-portal">Self-Serve
+Portal</a>.</li>
+<li>To prevent the error for other customers, turn on the <a
+href="#automated-account-updater">automated account updater</a>, which
+updates a card when the bank replaces or renews it.</li>
+</ol>
+</details>
+
+<details>
+<summary>This Connect account cannot currently make live charges</summary>
+
+<p>Checkout fails with this error from Stripe when your Stripe account
+is not fully activated. Stripe might need more information from you
+before it allows live charges.</p>
+<p>To activate the Stripe account:</p>
+<ol type="1">
+<li>Sign in to the Stripe Dashboard.</li>
+<li>Select the Activate Account link. It is often in the upper-left
+corner.</li>
+<li>Complete the activation steps that Stripe shows.</li>
+</ol>
+<p>The error stops after the account is activated. If there is no
+activation link, contact Stripe Support. See <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/stripe-error-this-connect-account-cannot-currently-make-live-charges">Connect
+live charges error</a>.</p>
+</details>
+
+<details>
+<summary>Customer does not have a linked card with ID card_...</summary>
+
+<p>The payment failed at Stripe because the customer's card was deleted
+from Stripe. Chargebee still holds a reference to the deleted card. The
+error usually appears when you start a payment for the customer from the
+Chargebee site.</p>
+<p>To fix the error:</p>
+<ol type="1">
+<li>To confirm the cause, open the logs in Stripe and look for a
+<code>DELETE</code> request with a URL in the form
+<code>/v1/customerID/source/cardID</code>.</li>
+<li>Ask the customer for the card details.</li>
+<li>In Chargebee, open the customer, and select <strong>Add
+Card</strong> in the <strong>Payment Methods</strong> section to add the
+card again.</li>
+</ol>
+<p>See <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/error-payment-collection-failed-customer-does-not-have-a-linked-card-with-id-card-whats-going-on">Linked
+card ID error</a>.</p>
+</details>
+
+<details>
+<summary>As per Indian regulations, goods export transactions require a billing and shipping address</summary>
+
+<p>A Stripe India account received a payment without an address that
+Stripe requires. The error appears when the address fields are not
+mandatory in the Chargebee checkout.</p>
+<p>To fix the error:</p>
+<ol type="1">
+<li>Make the address fields mandatory at checkout. If you sell services,
+make the billing address and the card address mandatory. If you sell
+physical goods, make the billing address, the shipping address, and the
+card address mandatory. See <a href="#stripe-india-requirements">Stripe
+India requirements</a>.</li>
+<li>If you sell in Indian rupees (INR), turn on <strong>Enable 3D
+Secure</strong>. See <a href="#configure-card-settings">Configure card
+settings</a>.</li>
+<li>If the error continues, go to <strong>Settings</strong> &gt;
+<strong>Configure Chargebee</strong> &gt; <strong>Payment
+Gateways</strong> &gt; <strong>Stripe</strong>, and select
+<strong>Reconnect</strong>, so that the changes take effect.</li>
+</ol>
+<p>See the <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/error-as-per-indian-regulations-goods-export-transactions-require-a-billing-and-shipping-address">knowledge
+base article</a>.</p>
+</details>
+
+<details>
+<summary>Stripe sends emails about webhook delivery issues</summary>
+
+<p>Stripe is not able to deliver events to Chargebee. The usual cause is
+an outdated Notification URL in Stripe, for example after Stripe was
+removed from Chargebee and added again.</p>
+<p>To fix the webhook delivery:</p>
+<ol type="1">
+<li>In Chargebee, go to <strong>Settings</strong> &gt; <strong>Configure
+Chargebee</strong> &gt; <strong>Payment Gateways</strong> &gt;
+<strong>Stripe</strong>, and copy the <strong>Notification URL</strong>
+under <strong>Webhooks</strong>.</li>
+<li>In Stripe, open the webhook endpoint that sends events to
+Chargebee.</li>
+<li>Compare the endpoint URL with the URL that you copied. If the two
+differ, replace the endpoint URL in Stripe and save the change.</li>
+</ol>
+<p>See <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/why-are-we-receiving-external-stripe-webhook-delivery-issues-emails-from-stripe">Stripe
+webhook delivery issues</a>.</p>
+</details>
+
+<details>
+<summary>setup_intent_authentication_failure when a customer updates a payment method</summary>
+
+<p>Stripe returns this error when 3D Secure authentication fails while a
+customer updates a payment method. The bank or the card issuer did not
+authenticate the card, so there is no setting to change in
+Chargebee.</p>
+<p>To resolve the error:</p>
+<ol type="1">
+<li>Ask the customer to update the payment method again with a different
+card.</li>
+<li>If the customer wants to keep the same card, ask the customer to
+contact the bank or card issuer to find out why the authentication
+failed.</li>
+</ol>
+<p>See <a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/setupintentauthenticationfailure-while-updating-payment-method">setup_intent_authentication_failure
+while updating payment method</a>.</p>
+</details>
+
+<p>For other errors, see <a
+href="https://www.chargebee.com/docs/payments/2.0/payment-errors/payment-errors">Payment
+errors</a>.</p>
+<h2 id="related-content">Related content</h2>
+<ul>
+<li><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/stripe-3ds-implementation">Stripe
+3DS Implementation</a></li>
+<li><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-gateways-and-configuration/gateway_settings">Payment
+Gateways overview</a></li>
+<li><a
+href="https://www.chargebee.com/docs/payments/2.0/kb/billing/testing-with-stripe-sandbox">Testing
+with Stripe sandbox</a></li>
+<li><a
+href="https://www.chargebee.com/docs/payments/2.0/payment-errors/payment-errors">Payment
+errors</a></li>
+</ul>
+<div id="theme-toggle" role="group" aria-label="Preview theme"><button type="button" data-t="light">Light</button><button type="button" data-t="dark">Dark</button></div>
+<script>
+(function(){
+  var pics=[].slice.call(document.querySelectorAll('picture')).map(function(p){var s=p.querySelector('source'),i=p.querySelector('img');var d={img:i,light:i.getAttribute('src'),dark:s.getAttribute('srcset')};s.remove();return d});
+  function set(t){
+    document.documentElement.dataset.theme=t;
+    pics.forEach(function(d){d.img.src=d[t]});
+    [].forEach.call(document.querySelectorAll('#theme-toggle button'),function(b){b.setAttribute('aria-pressed',b.dataset.t===t)});
+    [].forEach.call(document.querySelectorAll('iframe'),function(f){function post(){try{f.contentWindow.postMessage({usageCalcTheme:t},'*')}catch(e){}}post();f.addEventListener('load',post)});
+  }
+  [].forEach.call(document.querySelectorAll('#theme-toggle button'),function(b){b.onclick=function(){set(b.dataset.t)}});
+  set(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+})();
+</script>
+<script>(function(){function op(){var d=location.hash&&document.getElementById(location.hash.slice(1));if(d&&d.tagName==='DETAILS'){d.open=true;d.scrollIntoView()}}op();addEventListener('hashchange',op)})();</script>
+
+<script>addEventListener('message',function(e){var id=e.data&&e.data.docsGoto;var el=id&&document.getElementById(id);if(el){el.scrollIntoView({behavior:'smooth'})}});</script>
+</body>
+</html>
